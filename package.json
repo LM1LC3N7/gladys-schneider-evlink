@@ -1,6 +1,6 @@
 {
   "name": "gladys-schneider-evlink",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Gladys Assistant external integration for Schneider Electric EVlink Pro AC chargers over local Modbus TCP: state, power, current and voltage per phase, guarded energy index; stop charging, and optional suspend, restart, availability and reboot. Unofficial, not affiliated with Schneider Electric.",
   "type": "module",

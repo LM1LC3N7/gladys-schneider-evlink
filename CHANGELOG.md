@@ -10,6 +10,8 @@ the notes of the version's GitHub Release.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-20
+
 ### Added
 
 - Schneider Electric EVlink Pro AC charger over local Modbus TCP: charge point
@@ -32,3 +34,6 @@ the notes of the version's GitHub Release.
   registers all ones unknown, Finishing published as idle, "Make available"
   confirmed only by a known state, a failed read back never reported as a
   refusal.
+
+[Unreleased]: https://github.com/LM1LC3N7/gladys-schneider-evlink/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/LM1LC3N7/gladys-schneider-evlink/releases/tag/v0.1.1
