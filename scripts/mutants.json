@@ -1,0 +1,212 @@
+[
+  {
+    "name": "stop behind the option",
+    "file": "src/app.js",
+    "from": "      return this.protect(received, target);",
+    "to": "      if (!this.config.allowCommands) throw this.refusal(ERRORS.disabled);\n      return this.protect(received, target);"
+  },
+  {
+    "name": "stop: no target from /data before the configuration",
+    "file": "src/app.js",
+    "from": "this.target() ?? (this.configRead",
+    "to": "this.target() ?? (true"
+  },
+  {
+    "name": "option not checked on arrival",
+    "file": "src/app.js",
+    "from": "    if (!this.config.allowCommands) {\n      throw this.refusal(ERRORS.disabled);\n    }\n    if (!this.target() || !this.config.chargerId) {",
+    "to": "    if (!this.target() || !this.config.chargerId) {"
+  },
+  {
+    "name": "option not checked before the write",
+    "file": "src/app.js",
+    "from": "    if (!this.config.allowCommands) {\n      throw this.refusal(ERRORS.disabled);\n    }\n    if (\n",
+    "to": "    if (false) {\n      throw this.refusal(ERRORS.disabled);\n    }\n    if (\n"
+  },
+  {
+    "name": "button value not checked",
+    "file": "src/app.js",
+    "from": "if (value !== PRESSED && value !== String(PRESSED)) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "another charger id accepted",
+    "file": "src/app.js",
+    "from": "if (parsed.chargerId !== this.config.chargerId) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "commands allowed while a stop is held",
+    "file": "src/app.js",
+    "from": "if (this.stops.length > 0 || this.stopWorker || this.guardOf(this.target())) {",
+    "to": "if (this.stops.length > 0 || this.stopWorker) {"
+  },
+  {
+    "name": "commands before a stop not dropped",
+    "file": "src/app.js",
+    "from": "this.protectSeq += 1;",
+    "to": "this.protectSeq += 0;"
+  },
+  {
+    "name": "stop rewritten before 15 s",
+    "file": "src/app.js",
+    "from": "readStartedAt < guard.sentAt + TIMINGS.applyDelay",
+    "to": "readStartedAt < guard.sentAt"
+  },
+  {
+    "name": "stop rewritten without limit",
+    "file": "src/app.js",
+    "from": "guard.resends >= LIMITS.stopResends ? 'giveup' : 'resend'",
+    "to": "'resend'"
+  },
+  {
+    "name": "resend not counted on a check",
+    "file": "src/app.js",
+    "from": "              outcome.written = true;\n              if (guard.written) guard.resends += 1;",
+    "to": "              outcome.written = true;"
+  },
+  {
+    "name": "resend not counted at the start",
+    "file": "src/app.js",
+    "from": "            // A stop kept in /data and written before the restart: this is a resend.\n            if (guard.written) guard.resends += 1;",
+    "to": "            // A stop kept in /data and written before the restart: this is a resend."
+  },
+  {
+    "name": "a read before the click decides",
+    "file": "src/app.js",
+    "from": "if (readStartedAt <= guard.sinceMono) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "no session not taken as done",
+    "file": "src/app.js",
+    "from": "    if (sessionOf(ocpp) === false) {\n      return 'done';",
+    "to": "    if (false) {\n      return 'done';"
+  },
+  {
+    "name": "stop never given up by time",
+    "file": "src/app.js",
+    "from": "if (this.mono() - guard.sinceMono > TIMINGS.stopLifetime) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "stop rewritten blind after a write",
+    "file": "src/app.js",
+    "from": "state.written ||",
+    "to": "false ||"
+  },
+  {
+    "name": "kept stop at its limit written again",
+    "file": "src/app.js",
+    "from": "if (kept.written && kept.resends >= LIMITS.stopResends) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "another charger published",
+    "file": "src/app.js",
+    "from": "if (this.contradicts(values)) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "command to another charger",
+    "file": "src/app.js",
+    "from": "if (this.contradicts(identity, kept)) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "command without a full identity",
+    "file": "src/app.js",
+    "from": "identity.model === undefined || identity.reference === undefined || !kept",
+    "to": "!kept"
+  },
+  {
+    "name": "identity learned with /data unreadable",
+    "file": "src/app.js",
+    "from": "!this.memoryUnreadable &&",
+    "to": ""
+  },
+  {
+    "name": "energy guard skipped",
+    "file": "src/app.js",
+    "from": "if (!guards.get(role).accept(values[role], at)) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "stale values republished",
+    "file": "src/app.js",
+    "from": "this.mono() - u.readAt <= TIMINGS.freshFor)",
+    "to": "true)"
+  },
+  {
+    "name": "test button reads sooner",
+    "file": "src/app.js",
+    "from": "if (this.mono() < this.due) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "restart reads at once",
+    "file": "src/app.js",
+    "from": "const due = stored + TIMINGS.attemptWriteEvery + this.interval;",
+    "to": "const due = stored;"
+  },
+  {
+    "name": "command from any state",
+    "file": "src/app.js",
+    "from": "if (!rule.when(ocpp)) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "command confirmed without the state",
+    "file": "src/app.js",
+    "from": "if (!rule.shows(back)) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "already done without reading",
+    "file": "src/app.js",
+    "from": "if (rule.done(ocpp)) {",
+    "to": "if (rule.done(ocpp) || true) {"
+  },
+  {
+    "name": "write not checked",
+    "file": "src/modbus/protocol.js",
+    "from": "if (address !== REG.COMMAND || !writableCommand(value)) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "frame not bounded",
+    "file": "src/modbus/client.js",
+    "from": "if (this.length + chunk.length > MAX_FRAME) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "unit id not checked",
+    "file": "src/modbus/client.js",
+    "from": "header[6] !== this.unitId",
+    "to": "false"
+  },
+  {
+    "name": "0 Wh taken as a value",
+    "file": "src/model.js",
+    "from": "within(raw.energyWh, 1, 2_000_000_000)",
+    "to": "within(raw.energyWh, 0, 2_000_000_000)"
+  },
+  {
+    "name": "future /data date taken",
+    "file": "src/store.js",
+    "from": "since > now ||",
+    "to": ""
+  },
+  {
+    "name": "old stop kept",
+    "file": "src/store.js",
+    "from": "|| now - since > TIMINGS.stopLifetime",
+    "to": ""
+  },
+  {
+    "name": "option on for any value",
+    "file": "src/config.js",
+    "from": "value === true || value === 'true'",
+    "to": "Boolean(value)"
+  }
+]

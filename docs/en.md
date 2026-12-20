@@ -1,61 +1,132 @@
-# Demo Devices Template
+# Schneider EVlink Pro AC (Modbus TCP)
 
-This is the user documentation of the integration. Gladys re-hosts this file
-and shows a permanent **Documentation** link to it in the Configuration screen
-(in the user's language, with English as the fallback) — it is when
-configuring that the user needs it most. Keep the short onboarding hints in
-the `section` blocks of the manifest `config_schema`; put the long
-step-by-step (screenshots, troubleshooting…) here.
+> **Never tested with a real device.** This integration was built from the
+> register addresses of the manufacturer's Modbus connectivity guide for the
+> EVlink Pro AC (reference GEX1969300, revision 06 of January 2026) and tested
+> against a simulated charger only. Unofficial: **not affiliated with
+> Schneider Electric**. Your feedback on a real charger is welcome (forum or
+> GitHub issue).
 
-## What you get
+This integration shows a **Schneider Electric EVlink Pro AC** charger in
+Gladys, read on your local network through **Modbus TCP** (port 502, server
+id 255), without any cloud. It can stop the charge at any time and, only if you
+allow it, suspend and restart it, make the charger available or unavailable,
+and restart the charger.
 
-Six demo devices show up after installation: a weather station (real data
-from Open-Meteo), a switch, a dimmable light, a smart plug with power
-metering, a motion sensor and a camera.
+## Before you start
+
+1. Enable **Modbus TCP** on the charger with the **eSetup** app (installer
+   access) and note its IP address; give it a **fixed address** on your
+   router.
+2. Modbus TCP has **no password**: anyone on your network can read and
+   control the charger. Keep it on a **trusted network** (no port forwarding
+   to the internet).
+3. Gladys does not write the **Lifebit** register (the charger's watchdog of
+   its energy manager) nor the current setpoint: Gladys going silent does not
+   change how the charger charges.
 
 ## Configuration
 
-1. Open the **Configuration** tab of the integration.
-2. Set the **latitude** and **longitude** the demo weather station should
-   observe (they default to Paris), and pick your temperature unit.
-   The **refresh interval** sets how often the weather station and the
-   plug's power are read: every 5 minutes by default, every minute at most.
-3. Save: the devices appear in the **Discovery** tab, ready to be added.
+| Field                     | Meaning                                                                                               |
+| ------------------------- | ----------------------------------------------------------------------------------------------------- |
+| IP address of the charger | Modbus port 502 unless you add one (`192.168.1.60:502`).                                              |
+| Charger id                | A short name of your choice (`garage`): it keys the device in Gladys. Changing it makes a new device. |
+| Allow the other commands  | Off by default: see "Commands" below.                                                                 |
+| Refresh interval          | Seconds between two reads (30 by default, 10 to 3600).                                                |
+| Language                  | Names of the device and features added from now on, status and errors.                                |
 
-The **Prefer the local connection** toggle drives the demo plug: it reports
-the channel it actually uses as a badge (local or cloud), with an orange dot
-when it runs degraded (local refused, cloud fallback).
+Save, then add the charger from the **Discovery** tab. The charger gives no
+serial number over Modbus: the **charger id** you choose is what Gladys keeps.
+The first time, Gladys also keeps the model and commercial reference the
+charger gives; if another model or reference later answers at the same
+address, nothing of it is published and no command but the stop is sent,
+until you press **Accept this charger** twice (3 s to 5 minutes apart) or set
+another charger id.
 
-## Actions
+## What you get
 
-- **Test the weather provider** — performs a live request to Open-Meteo and
-  shows the current temperature and humidity under the button.
-- **Identify a device** — pick one of your devices in the list and it will
-  signal itself (the demo light "blinks" in the logs).
+- **Charge point status** (text: `Available`, `Preparing`, `Charging`,
+  `SuspendedEV`, `SuspendedEVSE`, `Finishing`, `Reserved`, `Unavailable`,
+  `Faulted`), **connector** and **charging state** as Gladys reads charging
+  stations;
+- **vehicle plugged in**, **error** (an error bit raised or a control pilot
+  fault);
+- **charging power** (W), **current** (A) and **voltage** (V) per phase;
+- **energy meter** (kWh, the lifetime counter of the charger).
 
-## Scenes
+A value the charger does not give (a phase not connected, a register not
+served by its firmware, a value out of range) stays unknown: it is never
+published as 0. The energy meter never goes down: a drop or a jump (a
+replaced charger, a reset) is held back and shown in the status until you
+press **Accept the held index** twice (3 s to 5 minutes apart).
 
-The integration adds its own cards to the scene editor (Gladys 5.1 or
-later), under the **Integrations** category:
+Gladys reads the charger every refresh interval and never sooner, except
+right after a command (5 s and 20 s later) and while a stop is being checked.
+The **Test the connection** button shows the last read when it is more recent
+than the interval.
 
-- **Motion detected** (trigger) — starts the scene when a demo motion sensor
-  sees something move. Optionally pick the sensor and what moved (person,
-  animal); left empty, any detection matches. The following actions can
-  read what moved with `{{triggerEvent.data.target}}`.
-- **Identify a device** (action) — makes the chosen device signal itself.
-  It returns whether the device could signal itself, so the following
-  actions can depend on it.
+## Stopping the charge
 
-## Dashboard
+**Stop charging** sends the charger its stop command. It never depends on the
+option, on a read, on the identity, on a failed read or on a pause after
+errors; it goes before any read or command (a read in progress is cut), and
+before the configuration is read after a restart (to the charger of the last
+read). It is refused only when no charger address is known at all (none
+configured and none read before).
 
-Add the **Demo status** widget to a dashboard: it shows the live
-temperature of the weather station and the power of the office plug, the
-connection the plug currently uses (orange when degraded) and the observed
-location. Its **Identify the light** button makes the demo light signal
-itself.
+Gladys then reads the charge point state: the stop is **confirmed** when no
+charge runs any more. Otherwise:
 
-## Troubleshooting
+- the charger could not be reached: the stop is kept (also in `/data`, so a
+  restart sends it again) and tried every 5 s, for 10 minutes at most: it
+  belongs to the charge running when you clicked, never to a later one;
+- the charger still shows a charge 15 s after the stop was written: written
+  again, up to 3 times, then given up, and the status says so (check that the
+  charger accepts remote commands);
+- the stop was sent but the state could not be read again: checked every 5 s
+  until 10 minutes after the click, then given up and said in the status;
+- a charge started after the stop was seen applied (badge, app) is not
+  stopped by that stop: it takes a new click.
 
-The integration logs everything it does: check the integration logs from the
-Gladys UI (or `docker logs` on the host) with `LOG_LEVEL=debug` for the full
-detail.
+While a stop is being sent or is not seen applied yet, the other commands are
+refused.
+
+## Commands (off by default)
+
+With **Allow the other commands** on, the device gets these buttons; each one
+is decided on the state read right before it, in the same connection, and
+only to the charger whose model and reference are those kept:
+
+| Button              | Sent when                            | Nothing sent when       | Confirmed by                                       |
+| ------------------- | ------------------------------------ | ----------------------- | -------------------------------------------------- |
+| Suspend charging    | charging (`Charging`, `SuspendedEV`) | already `SuspendedEVSE` | `SuspendedEVSE` read back                          |
+| Restart charging    | `SuspendedEVSE`                      | already `Charging`      | `Charging` or `SuspendedEV`                        |
+| Make available      | `Unavailable`                        | not `Unavailable`       | anything but `Unavailable`                         |
+| Make unavailable    | not `Unavailable`                    | already `Unavailable`   | `Unavailable` (at the end of a charge in progress) |
+| Restart the charger | always                               | never                   | nothing: the charger restarts                      |
+
+Any other state refuses the command with its reason. A command that the
+charger does not show within about 3 s answers "sent, without confirmation":
+the next reads show what it did. These are buttons, never switches: a scene or
+voice assistant that "turns everything off" never reaches them.
+
+## Limits
+
+- One charger per integration; one Modbus connection at a time, closed after
+  each read.
+- The session energy and durations, the last stop cause and the setpoint are
+  not read: their addresses moved in an older revision of the guide and are
+  left for a test on a real charger.
+- The word order of the 32-bit floats and the 64-bit meter is taken as "high
+  word first", never checked on a real charger: a meter read wrong is held
+  back by the energy guard rather than published.
+
+## Privacy
+
+Nothing leaves your network. `/data/schneider-evlink-state.json` keeps the
+time of the last read, the address of the charger, its model and reference,
+a stop not seen applied yet and the energy guard; no secret, no personal data.
+
+Schneider Electric, EVlink and their logos are trademarks of Schneider
+Electric SE or its subsidiaries. This integration is unofficial and is not
+affiliated with, endorsed or sponsored by Schneider Electric.
