@@ -17,9 +17,18 @@ the notes of the version's GitHub Release.
   current and voltage per phase, energy meter (guarded: never 0, never a drop
   nor a jump without the user).
 - "Stop charging", never held back: kept in `/data`, checked every 5 s and
-  written again up to 3 times while a charge still shows, given up after 10
-  minutes without reaching the charger.
+  written again up to 3 times only while every read since the write (at most
+  12 s apart) showed the charge; after a gap (charger unreachable, restart,
+  unknown state) let go without a write and said in the status; given up after
+  10 minutes without reaching the charger.
+- `/data` slow or unreadable at the start: read again every 10 s, one read at
+  a time, then merged; never overwritten, a file that is not valid says how to
+  restore or delete it.
 - Suspend, restart, make available, make unavailable and restart the charger,
   each a button behind "Allow the other commands" (off by default), decided on
   a fresh read and confirmed by the state read back.
 - "Test the connection", "Accept the held index" and "Accept this charger".
+- Swapped word order never published as 0 (a tiny float is unknown), error
+  registers all ones unknown, Finishing published as idle, "Make available"
+  confirmed only by a known state, a failed read back never reported as a
+  refusal.

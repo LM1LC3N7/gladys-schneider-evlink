@@ -113,8 +113,8 @@ export const T = {
     'Le modèle et la référence commerciale n’ont pas encore pu être lus : les commandes autres que l’arrêt sont refusées tant qu’ils ne le sont pas.',
   ),
   identityNotKept: both(
-    '/data cannot be read: the model and reference are not kept, the commands other than the stop are refused.',
-    '/data est illisible : le modèle et la référence ne sont pas retenus, les commandes autres que l’arrêt sont refusées.',
+    'The model and reference are not kept while /data is not read: the commands other than the stop are refused.',
+    'Le modèle et la référence ne sont pas retenus tant que /data n’est pas lu : les commandes autres que l’arrêt sont refusées.',
   ),
   stopWaiting: (since) =>
     both(
@@ -123,8 +123,8 @@ export const T = {
     ),
   stopHeld: (since, resends) =>
     both(
-      `A stop is not seen applied yet (for ${since.en}, written again ${resends} time(s)): checked every 5 s, written again up to 3 times.`,
-      `Un arrêt n’est pas encore vu appliqué (depuis ${since.fr}, réécrit ${resends} fois) : vérifié toutes les 5 s, réécrit jusqu’à 3 fois.`,
+      `A stop is not seen applied yet (for ${since.en}, written again ${resends} time(s)): checked every 5 s, written again up to 3 times while the same charge is read without a gap.`,
+      `Un arrêt n’est pas encore vu appliqué (depuis ${since.fr}, réécrit ${resends} fois) : vérifié toutes les 5 s, réécrit jusqu’à 3 fois tant que la même charge est lue sans interruption.`,
     ),
   stopGivenUp: both(
     'The charger kept charging after the stop was written 4 times: check the charger (does it accept remote commands?).',
@@ -133,6 +133,18 @@ export const T = {
   stopUnseen: both(
     'A stop was sent, but the state of the charger could not be read for 10 minutes after it: check the charger.',
     'Un arrêt a été envoyé, mais l’état de la borne n’a pas pu être lu pendant les 10 minutes suivantes : vérifiez la borne.',
+  ),
+  stopInterrupted: both(
+    'A charge is running after a gap in the reads since the stop (the charger unreachable, a restart or a state unknown): it may be a new charge, so the stop is not written again. Click "Stop charging" again if needed.',
+    'Une charge est en cours après une interruption des lectures depuis l’arrêt (borne injoignable, redémarrage ou état inconnu) : ce peut être une nouvelle charge, l’arrêt n’est donc pas réécrit. Cliquez à nouveau sur « Arrêter la charge » si besoin.',
+  ),
+  dataRetry: both(
+    '/data/schneider-evlink-state.json cannot be read yet (unreadable or too slow): never overwritten, read again every 10 s; nothing is kept meanwhile.',
+    '/data/schneider-evlink-state.json n’a pas encore pu être lu (illisible ou trop lent) : jamais écrasé, relu toutes les 10 s ; rien n’est retenu en attendant.',
+  ),
+  dataCorrupt: both(
+    '/data/schneider-evlink-state.json is not a valid state file: never overwritten. Restore it, or delete it to start afresh (the stops and the identity it keeps are then lost); it is read again every 10 s.',
+    '/data/schneider-evlink-state.json n’est pas un fichier d’état valide : jamais écrasé. Restaurez-le, ou supprimez-le pour repartir de zéro (les arrêts et l’identité qu’il garde sont alors perdus) ; il est relu toutes les 10 s.',
   ),
   stopExpired: both(
     'A stop could not reach the charger for 10 minutes: given up (it never stops a later charge).',
@@ -206,6 +218,11 @@ export const ERRORS = {
     ),
   noAnswerYet: both('no answer yet', 'pas encore de réponse'),
   notShownYet: both('the charger does not show it yet', 'la borne ne le montre pas encore'),
+  readBackFailed: (reason) =>
+    both(
+      `the write was answered, the state could not be read back: ${reason}`,
+      `l’écriture a été acquittée, l’état n’a pas pu être relu : ${reason}`,
+    ),
   atSessionEnd: both(
     'the charger becomes unavailable at the end of the charge',
     'la borne devient indisponible à la fin de la charge',
@@ -257,12 +274,12 @@ export const ERRORS = {
   ),
   stopUnconfirmed: (reason) =>
     both(
-      `Stop sent, without confirmation (${reason}): checked every 5 s and written again up to 3 times.`,
-      `Arrêt envoyé, sans confirmation (${reason}) : vérifié toutes les 5 s et réécrit jusqu’à 3 fois.`,
+      `Stop sent, without confirmation (${reason}): checked every 5 s, written again up to 3 times while the same charge is read without a gap.`,
+      `Arrêt envoyé, sans confirmation (${reason}) : vérifié toutes les 5 s, réécrit jusqu’à 3 fois tant que la même charge est lue sans interruption.`,
     ),
   stopRefused: (reason) =>
     both(
-      `The charger refused the stop (${reason}): checked every 5 s and written again up to 3 times.`,
-      `La borne a refusé l’arrêt (${reason}) : vérifié toutes les 5 s et réécrit jusqu’à 3 fois.`,
+      `The charger refused the stop (${reason}): checked every 5 s, written again up to 3 times while the same charge is read without a gap.`,
+      `La borne a refusé l’arrêt (${reason}) : vérifié toutes les 5 s, réécrit jusqu’à 3 fois tant que la même charge est lue sans interruption.`,
     ),
 };

@@ -71,18 +71,36 @@ than the interval.
 option, on a read, on the identity, on a failed read or on a pause after
 errors; it goes before any read or command (a read in progress is cut), and
 before the configuration is read after a restart (to the charger of the last
-read). It is refused only when no charger address is known at all (none
-configured and none read before).
+read). It is refused only when no charger address is known: the
+configuration was read and its address is empty or not valid, or, before the
+configuration is read, no charger was read before either.
 
-Gladys then reads the charge point state: the stop is **confirmed** when no
-charge runs any more. Otherwise:
+Gladys then reads the charge point state: the stop is **confirmed** when it
+shows no charge (`Available`, `Preparing`, `Finishing`, `Reserved`,
+`Unavailable`, `Faulted`). A click while the charger shows `Preparing` is
+confirmed at once: if the charger starts charging a few seconds later on its
+own, that stop does not follow it (click again). Otherwise:
 
-- the charger could not be reached: the stop is kept (also in `/data`, so a
-  restart sends it again) and tried every 5 s, for 10 minutes at most: it
-  belongs to the charge running when you clicked, never to a later one;
-- the charger still shows a charge 15 s after the stop was written: written
-  again, up to 3 times, then given up, and the status says so (check that the
-  charger accepts remote commands);
+- **the stop never left** (charger unreachable): kept (also in `/data`, so a
+  restart sends it at once) and tried every 5 s, for 10 minutes at most, then
+  given up. When the charger answers again within those 10 minutes, the stop
+  is written to the charge it shows **then**: the charger gives no session
+  number Gladys can read on every firmware, so if your charge ended and
+  another one started while the charger was unreachable, it is that one which
+  is stopped;
+- **the stop left but the charger still shows a charge 15 s later**: written
+  again, up to 3 times, then given up and said in the status (check that the
+  charger accepts remote commands). It is written again **only for the charge
+  it was written to**: every read since the write (one every 5 s) showed a
+  charge, never more than 12 s apart. A longer gap (charger unreachable for a
+  while, Gladys or the integration restarted, a state that could not be read)
+  could hide the end of that charge and the start of a new one: the stop is
+  then let go, never written again, and the status asks you to click again if
+  needed. A charge that ends and a new one that starts between two reads
+  (within those 12 s) cannot be told apart;
+- **a state that cannot be read** (`Init`, a register refused) after the stop
+  left is never taken as "applied" and never makes Gladys write the stop
+  again;
 - the stop was sent but the state could not be read again: checked every 5 s
   until 10 minutes after the click, then given up and said in the status;
 - a charge started after the stop was seen applied (badge, app) is not
@@ -101,7 +119,7 @@ only to the charger whose model and reference are those kept:
 | ------------------- | ------------------------------------ | ----------------------- | -------------------------------------------------- |
 | Suspend charging    | charging (`Charging`, `SuspendedEV`) | already `SuspendedEVSE` | `SuspendedEVSE` read back                          |
 | Restart charging    | `SuspendedEVSE`                      | already `Charging`      | `Charging` or `SuspendedEV`                        |
-| Make available      | `Unavailable`                        | not `Unavailable`       | anything but `Unavailable`                         |
+| Make available      | `Unavailable`                        | not `Unavailable`       | a known state, neither `Unavailable` nor `Faulted` |
 | Make unavailable    | not `Unavailable`                    | already `Unavailable`   | `Unavailable` (at the end of a charge in progress) |
 | Restart the charger | always                               | never                   | nothing: the charger restarts                      |
 
@@ -118,8 +136,17 @@ voice assistant that "turns everything off" never reaches them.
   not read: their addresses moved in an older revision of the guide and are
   left for a test on a real charger.
 - The word order of the 32-bit floats and the 64-bit meter is taken as "high
-  word first", never checked on a real charger: a meter read wrong is held
-  back by the energy guard rather than published.
+  word first" (the default format the guide gives), never checked on a real
+  charger. If a charger sent the other order: a whole number of amperes,
+  volts or kilowatts reads as a tiny number, which Gladys treats as unknown
+  (never 0); some other values could read as a wrong but plausible current or
+  power (a few percent of them); the meter reads absurd and is held back by
+  the energy guard rather than published.
+- `/data` unreadable or too slow at the start: never overwritten, read again
+  every 10 s (one read at a time) until it is read; meanwhile nothing is kept
+  (identity, stops after a restart) and the commands other than the stop are
+  refused. A file that is not valid stays untouched: the status says how to
+  restore or delete it.
 
 ## Privacy
 

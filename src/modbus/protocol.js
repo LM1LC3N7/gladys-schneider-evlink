@@ -79,8 +79,13 @@ function pointValue(type, words) {
     }
     case 'f32': {
       // IEEE 754, high word first; NaN or an infinity (0xFFFF 0xFFFF reads NaN) is unknown.
+      // A value other than 0 below 1e-6 in size is unknown too: every float read here is a
+      // current, a voltage or a power, never that small, and it is what a whole number of
+      // amperes, volts or kilowatts gives when the words come in the other order (its low
+      // word, 0, read first): a wrong order is never published as 0.
       const value = bytesOf(words).readFloatBE(0);
-      return Number.isFinite(value) ? value : undefined;
+      if (!Number.isFinite(value) || (value !== 0 && Math.abs(value) < 1e-6)) return undefined;
+      return value;
     }
     case 'i64': {
       // Highest word first; beyond the safe integers it is unknown (never rounded).

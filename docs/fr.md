@@ -72,18 +72,38 @@ l’option, ni d’une lecture, ni de l’identité, ni d’une lecture en éche
 d’une pause après des erreurs ; il passe avant toute lecture ou commande (une
 lecture en cours est coupée), et avant la lecture de la configuration après un
 redémarrage (vers la borne de la dernière lecture). Il n’est refusé que si
-aucune adresse de borne n’est connue (aucune configurée et aucune lue avant).
+aucune adresse de borne n’est connue : la configuration a été lue et son
+adresse est vide ou invalide, ou, avant la lecture de la configuration, aucune
+borne n’a été lue avant non plus.
 
-Gladys lit ensuite l’état de la borne : l’arrêt est **confirmé** quand plus
-aucune charge n’est en cours. Sinon :
+Gladys lit ensuite l’état de la borne : l’arrêt est **confirmé** quand il ne
+montre aucune charge (`Available`, `Preparing`, `Finishing`, `Reserved`,
+`Unavailable`, `Faulted`). Un clic pendant que la borne montre `Preparing` est
+confirmé tout de suite : si la borne lance d’elle-même la charge quelques
+secondes après, cet arrêt ne la suit pas (cliquez à nouveau). Sinon :
 
-- la borne est injoignable : l’arrêt est gardé (aussi dans `/data`, un
-  redémarrage le renvoie) et réessayé toutes les 5 s, pendant 10 minutes au
-  plus : il vaut pour la charge en cours au moment du clic, jamais pour une
-  suivante ;
-- la borne montre encore une charge 15 s après l’écriture de l’arrêt : il est
-  réécrit, jusqu’à 3 fois, puis abandonné, et le statut le dit (vérifiez que
-  la borne accepte les commandes à distance) ;
+- **l’arrêt n’est jamais parti** (borne injoignable) : gardé (aussi dans
+  `/data`, un redémarrage l’envoie aussitôt) et réessayé toutes les 5 s,
+  pendant 10 minutes au plus, puis abandonné. Si la borne répond de nouveau
+  dans ces 10 minutes, l’arrêt est écrit sur la charge qu’elle montre
+  **alors** : la borne ne donne aucun numéro de session lisible par Gladys sur
+  tous les micrologiciels, donc si votre charge s’est terminée et qu’une autre
+  a commencé pendant que la borne était injoignable, c’est celle-là qui est
+  arrêtée ;
+- **l’arrêt est parti mais la borne montre encore une charge 15 s après** : il
+  est réécrit, jusqu’à 3 fois, puis abandonné, et le statut le dit (vérifiez
+  que la borne accepte les commandes à distance). Il n’est réécrit **que pour
+  la charge sur laquelle il a été écrit** : chaque lecture depuis l’écriture
+  (une toutes les 5 s) a montré une charge, jamais à plus de 12 s d’écart. Un
+  écart plus long (borne injoignable un moment, Gladys ou l’intégration
+  redémarrée, état illisible) pourrait cacher la fin de cette charge et le
+  début d’une nouvelle : l’arrêt est alors lâché, jamais réécrit, et le statut
+  vous invite à cliquer de nouveau si besoin. Une charge qui se termine et une
+  nouvelle qui commence entre deux lectures (dans ces 12 s) ne se distinguent
+  pas ;
+- **un état illisible** (`Init`, un registre refusé) après le départ de
+  l’arrêt n’est jamais pris pour « appliqué » et ne fait jamais réécrire
+  l’arrêt ;
 - l’arrêt est parti mais l’état n’a pas pu être relu : vérifié toutes les 5 s
   jusqu’à 10 minutes après le clic, puis abandonné, et le statut le dit ;
 - une charge lancée après que l’arrêt a été vu appliqué (badge, application)
@@ -102,7 +122,7 @@ seulement vers la borne dont le modèle et la référence sont ceux retenus :
 | ------------------- | ------------------------------------- | -------------------- | ---------------------------------------------- |
 | Suspendre la charge | en charge (`Charging`, `SuspendedEV`) | déjà `SuspendedEVSE` | `SuspendedEVSE` relu                           |
 | Reprendre la charge | `SuspendedEVSE`                       | déjà `Charging`      | `Charging` ou `SuspendedEV`                    |
-| Rendre disponible   | `Unavailable`                         | pas `Unavailable`    | tout sauf `Unavailable`                        |
+| Rendre disponible   | `Unavailable`                         | pas `Unavailable`    | un état connu, ni `Unavailable` ni `Faulted`   |
 | Rendre indisponible | pas `Unavailable`                     | déjà `Unavailable`   | `Unavailable` (à la fin d’une charge en cours) |
 | Redémarrer la borne | toujours                              | jamais               | rien : la borne redémarre                      |
 
@@ -120,8 +140,18 @@ atteint jamais.
   consigne ne sont pas lues : leurs adresses ont bougé dans une ancienne
   révision du guide, elles attendent un essai sur une vraie borne.
 - L’ordre des mots des flottants 32 bits et du compteur 64 bits est pris « mot
-  de poids fort d’abord », jamais vérifié sur une vraie borne : un compteur mal
-  lu est retenu par la garde d’énergie plutôt que publié.
+  de poids fort d’abord » (le format par défaut que donne le guide), jamais
+  vérifié sur une vraie borne. Si une borne envoyait l’autre ordre : un nombre
+  entier d’ampères, de volts ou de kilowatts se lit comme un nombre minuscule,
+  que Gladys traite comme inconnu (jamais 0) ; d’autres valeurs pourraient se
+  lire comme un courant ou une puissance faux mais plausibles (quelques pour
+  cent) ; le compteur se lit absurde et la garde d’énergie le retient plutôt
+  que de le publier.
+- `/data` illisible ou trop lent au démarrage : jamais écrasé, relu toutes les
+  10 s (une lecture à la fois) jusqu’à ce qu’il soit lu ; en attendant rien
+  n’est retenu (identité, arrêts après un redémarrage) et les commandes autres
+  que l’arrêt sont refusées. Un fichier invalide reste intact : le statut dit
+  comment le restaurer ou le supprimer.
 
 ## Données
 

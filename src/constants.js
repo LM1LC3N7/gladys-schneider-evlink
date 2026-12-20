@@ -291,6 +291,8 @@ export const TIMINGS = {
   attemptWriteEvery: MINUTE,
   /** A read or a write of /data that takes longer is given up (a stuck disk never holds anything). */
   storeWait: 2 * SECOND,
+  /** /data unreadable or too slow at the start: read again this often (one read at a time) until it is read. */
+  storeRetry: 10 * SECOND,
   /** The publisher sends what is pending every second; unchanged states again every 30 min. */
   flushInterval: SECOND,
   stateHeartbeat: 30 * MINUTE,
@@ -324,6 +326,15 @@ export const TIMINGS = {
   stopSaveWait: 200,
   /** A stop not seen applied is checked this often (read, then written again when due). */
   stopRetry: 5 * SECOND,
+  /**
+   * A written stop is written again only for the charge it was written to:
+   * every read since the write showed a transaction, never more than this
+   * apart (from the start of one read of the state to the end of the next).
+   * A longer gap (the charger unreachable, a restart, a state unknown) could
+   * hide the end of that charge and the start of another one: the stop is
+   * then let go, never written again.
+   */
+  stopContinuity: 12 * SECOND,
   /**
    * A stop that could not reach the charger for this long is given up (it
    * belongs to the charge running when it was clicked, never to a later one).

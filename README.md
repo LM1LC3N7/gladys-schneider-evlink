@@ -34,8 +34,10 @@ Gladys ⇄ SDK ⇄ src/handlers.js ⇄ src/app.js (EvlinkApp)
 - **Stop** (protective): register 4001 = 3, never behind the option, a read, a command, a backoff
   or the identity; drops every command that arrived before; retried for 3 s while it could not
   leave; confirmed by a state with no transaction; kept in `/data` and checked every 5 s: written
-  again up to 3 times (15 s apart) while a transaction still shows, given up after 10 minutes
-  without reaching the charger; written again at a restart before the configuration is read.
+  again up to 3 times (15 s apart) only while every read since the write showed a transaction, at
+  most 12 s apart (after a longer gap, a restart or an unknown state: let go, never written
+  again, said in the status); one that never left is given up after 10 minutes and written at a
+  restart before the configuration is read (it may then reach a later charge: no session id).
 - **Commands** (`allow_commands`, off by default): 7, 8, 40, 41, 9 on register 4001, each decided
   on the identity and the state read in the same session, checked again right before the write,
   confirmed only by the state read back. Never written: the Lifebit (4000) and the setpoint

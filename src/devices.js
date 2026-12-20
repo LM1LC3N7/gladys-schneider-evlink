@@ -198,13 +198,14 @@ export function chargingStateOf(ocpp) {
     case 3:
       return CHARGING_STATE.CHARGING;
     case 2:
-    case 6:
       return CHARGING_STATE.EV_CONNECTED;
     case 4:
       return CHARGING_STATE.PAUSED_BY_VEHICLE;
     case 5:
       return CHARGING_STATE.PAUSED_BY_CHARGER;
+    // Finishing (6): the core's table gives IDLE (the transaction is over).
     case 1:
+    case 6:
     case 7:
     case 8:
     case 9:

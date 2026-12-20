@@ -116,7 +116,8 @@ test('the OCPP status: connector and charging state as the core reads them', () 
   assert.equal(chargingStateOf(3), CHARGING_STATE.CHARGING);
   assert.equal(chargingStateOf(4), CHARGING_STATE.PAUSED_BY_VEHICLE, 'SuspendedEV');
   assert.equal(chargingStateOf(5), CHARGING_STATE.PAUSED_BY_CHARGER, 'SuspendedEVSE');
-  assert.equal(chargingStateOf(6), CHARGING_STATE.EV_CONNECTED);
+  assert.equal(chargingStateOf(6), CHARGING_STATE.IDLE, 'Finishing: IDLE, as the core maps it');
+  assert.equal(chargingStateOf(2), CHARGING_STATE.EV_CONNECTED, 'Preparing');
   assert.equal(connectorOf(8), CONNECTOR_STATUS.UNAVAILABLE);
   assert.equal(chargingStateOf(1), CHARGING_STATE.IDLE);
   assert.equal(chargingStateOf(undefined), undefined);

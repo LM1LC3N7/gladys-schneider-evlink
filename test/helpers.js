@@ -71,9 +71,14 @@ export async function setup({
     // As index.js: never awaited (a slow /data is waited for on the virtual clock).
     app.boot().catch(() => {});
   }
-  const connecting = gladys.connect();
+  let connected = false;
+  const connecting = gladys.connect().finally(() => {
+    connected = true;
+  });
   await settle();
   await advance(500);
+  // A slow /data (read for 2 s at most) holds the start: the virtual time goes on meanwhile.
+  for (let i = 0; i < 100 && !connected; i += 1) await advance(100);
   await connecting;
   await advance(500);
   if (create && gladys.fake.discoveredDevices.length > 0) {

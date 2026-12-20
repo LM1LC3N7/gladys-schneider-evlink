@@ -50,8 +50,8 @@
   {
     "name": "stop rewritten before 15 s",
     "file": "src/app.js",
-    "from": "readStartedAt < guard.sentAt + TIMINGS.applyDelay",
-    "to": "readStartedAt < guard.sentAt"
+    "from": "from < guard.sentAt + TIMINGS.applyDelay",
+    "to": "from < guard.sentAt + 0"
   },
   {
     "name": "stop rewritten without limit",
@@ -66,21 +66,15 @@
     "to": "              outcome.written = true;"
   },
   {
-    "name": "resend not counted at the start",
-    "file": "src/app.js",
-    "from": "            // A stop kept in /data and written before the restart: this is a resend.\n            if (guard.written) guard.resends += 1;",
-    "to": "            // A stop kept in /data and written before the restart: this is a resend."
-  },
-  {
     "name": "a read before the click decides",
     "file": "src/app.js",
-    "from": "if (readStartedAt <= guard.sinceMono) {",
+    "from": "if (from <= guard.sinceMono) {",
     "to": "if (false) {"
   },
   {
     "name": "no session not taken as done",
     "file": "src/app.js",
-    "from": "    if (sessionOf(ocpp) === false) {\n      return 'done';",
+    "from": "    if (session === false) {\n      return 'done';",
     "to": "    if (false) {\n      return 'done';"
   },
   {
@@ -96,10 +90,10 @@
     "to": "false ||"
   },
   {
-    "name": "kept stop at its limit written again",
+    "name": "kept written stop written again at the start",
     "file": "src/app.js",
-    "from": "if (kept.written && kept.resends >= LIMITS.stopResends) {",
-    "to": "if (false) {"
+    "from": "      if (kept.written) {\n",
+    "to": "      if (false) {\n"
   },
   {
     "name": "another charger published",
@@ -208,5 +202,113 @@
     "file": "src/config.js",
     "from": "value === true || value === 'true'",
     "to": "Boolean(value)"
+  },
+  {
+    "name": "unknown state taken as applied",
+    "file": "src/app.js",
+    "from": "    if (session === false) {\n      return 'done';",
+    "to": "    if (session !== true) {\n      return 'done';"
+  },
+  {
+    "name": "unknown state rewrites a written stop",
+    "file": "src/app.js",
+    "from": "if (session === undefined || from < guard.sentAt) {",
+    "to": "if (from < guard.sentAt) {"
+  },
+  {
+    "name": "rewrite without an unbroken chain of reads",
+    "file": "src/app.js",
+    "from": "if (guard.sentAt === undefined || !(to - guard.seenMono <= TIMINGS.stopContinuity)) {",
+    "to": "if (guard.sentAt === undefined) {"
+  },
+  {
+    "name": "chain of reads never carried on",
+    "file": "src/app.js",
+    "from": "    guard.seenMono = Math.max(guard.seenMono, from);\n",
+    "to": ""
+  },
+  {
+    "name": "stop waits 60 s for a stuck /data",
+    "file": "src/constants.js",
+    "from": "stopSaveWait: 200,",
+    "to": "stopSaveWait: 60_000,"
+  },
+  {
+    "name": "Set available confirmed by any state",
+    "file": "src/app.js",
+    "from": "shows: (s) => s !== undefined && s !== 8 && s !== 9,",
+    "to": "shows: (s) => s !== 8,"
+  },
+  {
+    "name": "exception 4 counted as not applied",
+    "file": "src/constants.js",
+    "from": "new Set([1, 2, 3])",
+    "to": "new Set([1, 2, 3, 4])"
+  },
+  {
+    "name": "stop from /data replaces a live one",
+    "file": "src/app.js",
+    "from": "      if (this.guardOf(target)) continue;\n",
+    "to": ""
+  },
+  {
+    "name": "bytes after the frame accepted",
+    "file": "src/modbus/client.js",
+    "from": "if (this.length > size) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "read back failure taken as the write's",
+    "file": "src/app.js",
+    "from": "return { state: last, error: err };",
+    "to": "throw err;"
+  },
+  {
+    "name": "/data never read again",
+    "file": "src/app.js",
+    "from": "    if (this.closed || this.memoryTimer) return;\n    this.memoryTimer",
+    "to": "    if (true) return;\n    this.memoryTimer"
+  },
+  {
+    "name": "two /data reads at once",
+    "file": "src/app.js",
+    "from": "    if (!this.memoryRead) {\n      this.memoryRead",
+    "to": "    if (true) {\n      this.memoryRead"
+  },
+  {
+    "name": "/data read late not merged (identity lost)",
+    "file": "src/app.js",
+    "from": "identity: ram.identity ?? kept.identity,",
+    "to": "identity: ram.identity,"
+  },
+  {
+    "name": "words in the other order read 0",
+    "file": "src/modbus/protocol.js",
+    "from": "(value !== 0 && Math.abs(value) < 1e-6)",
+    "to": "false"
+  },
+  {
+    "name": "all-ones error bits taken as an error",
+    "file": "src/model.js",
+    "from": "const groups = within(raw.errorGroups, 0, 0xfffffffe);",
+    "to": "const groups = within(raw.errorGroups, 0, 0xffffffff);"
+  },
+  {
+    "name": "Finishing published as EV connected",
+    "file": "src/devices.js",
+    "from": "    case 2:\n      return CHARGING_STATE.EV_CONNECTED;",
+    "to": "    case 2:\n    case 6:\n      return CHARGING_STATE.EV_CONNECTED;"
+  },
+  {
+    "name": "EIO taken as an empty /data",
+    "file": "src/store.js",
+    "from": "return err?.code === 'ENOENT' ? { data: null } : { unreadable: true };",
+    "to": "return { data: null };"
+  },
+  {
+    "name": "chain gap measured from the start of the new read",
+    "file": "src/app.js",
+    "from": "!(to - guard.seenMono <= TIMINGS.stopContinuity)",
+    "to": "!(from - guard.seenMono <= TIMINGS.stopContinuity)"
   }
 ]

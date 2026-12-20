@@ -80,21 +80,18 @@ test('the file: 0600, a round trip, unreadable is not empty, a FIFO never read n
   await store.save({ stop });
   assert.equal((await stat(path)).mode & 0o777, 0o600);
   assert.deepEqual((await store.load()).data, { stop });
+  const corrupt = { unreadable: true, corrupt: true };
   await writeFile(path, '{not json');
-  assert.deepEqual(await store.load(), { unreadable: true });
+  assert.deepEqual(await store.load(), corrupt);
   await writeFile(path, 'x'.repeat(20_000));
-  assert.deepEqual(await store.load(), { unreadable: true });
+  assert.deepEqual(await store.load(), corrupt);
   const fifo = join(dir, 'fifo.json');
   execFileSync('mkfifo', [fifo]);
   const special = fileStore(fifo);
-  assert.deepEqual(await special.load(), { unreadable: true }, 'a FIFO is never read');
+  assert.deepEqual(await special.load(), corrupt, 'a FIFO is never read');
   const folder = join(dir, 'folder.json');
   await mkdir(folder);
-  assert.deepEqual(
-    await fileStore(folder).load(),
-    { unreadable: true },
-    'a directory is not a file',
-  );
+  assert.deepEqual(await fileStore(folder).load(), corrupt, 'a directory is not a file');
   // The temporary file of a save that is a FIFO is removed, never written into.
   execFileSync('mkfifo', [`${path}.tmp`]);
   await store.save({ stop });
@@ -111,4 +108,21 @@ test('a stuck disk never piles writes up: one running, the last one waiting', as
   await Promise.all(saves);
   assert.deepEqual((await store.load()).data, { n: 49 }, 'the last one wins');
   assert.ok(new Set(saves).size <= 3, `${new Set(saves).size} writes for 50 saves`);
+});
+
+test('a disk error (EIO, EACCES) is unreadable, never empty; a missing file is empty', async () => {
+  for (const code of ['EIO', 'EACCES']) {
+    const store = fileStore('/data/never-opened.json', {
+      openFile: async () => {
+        throw Object.assign(new Error(code), { code });
+      },
+    });
+    assert.deepEqual(await store.load(), { unreadable: true }, code);
+  }
+  const missing = fileStore('/data/never-opened.json', {
+    openFile: async () => {
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    },
+  });
+  assert.deepEqual(await missing.load(), { data: null });
 });

@@ -8,6 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ROLE as R } from '../src/constants.js';
+import { EvlinkApp } from '../src/app.js';
 import { memoryStore } from '../src/store.js';
 import { ALLOW, CFG, DEVICE, MINUTE, SECOND, feature, ok, refused, setup } from './helpers.js';
 import { CHARGER_ID, HOST, MODEL, NOW, REFERENCE, fakeEvlink } from './fixtures/fakeEvlink.js';
@@ -18,6 +19,7 @@ const ALLOW_EN = { ...ALLOW, language: 'en' };
 const TARGET = { host: HOST, port: 502, unitId: 255 };
 const status = (gladys) => gladys.fake.connectionStatus?.message?.en ?? '';
 const writes = (dev) => dev.writes().map((w) => [w.address, w.value]);
+const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 
 test('discovery: one device keyed on the charger id, the states of one read, unit id 255', async (t) => {
   const { gladys, app, dev, state, store } = await setup({ config: EN });
@@ -184,15 +186,15 @@ test('stop: a wrong echo after the write is never followed by a blind rewrite', 
   assert.equal(writes(dev).length, 1);
 });
 
-test('a stop kept in /data written 3 times before: one more write at the start, then given up', async (t) => {
+test('a stop kept in /data already written: checked at the start, never written again (a charge read after the restart may be a new one)', async (t) => {
   const store = memoryStore({
     target: TARGET,
-    stops: [{ ...TARGET, since: NOW - 60 * SECOND, written: true, resends: 2 }],
+    stops: [{ ...TARGET, since: NOW - 60 * SECOND, written: true, resends: 0 }],
   });
   const clock = testClock({ start: NOW });
   const dev = fakeEvlink({ timers: clock.timers });
   dev.ignoreWrites = true;
-  const { app, advance } = await setup({
+  const { gladys, app, advance } = await setup({
     config: EN,
     store,
     boot: true,
@@ -202,8 +204,132 @@ test('a stop kept in /data written 3 times before: one more write at the start, 
   });
   t.after(() => app.shutdown());
   await advance(2 * MINUTE, 200);
-  assert.equal(writes(dev).length, 1);
+  assert.deepEqual(writes(dev), [], 'read, never written');
   assert.equal(app.stopGuards.size, 0);
+  assert.deepEqual(store.data.stops, []);
+  assert.match(status(gladys), /after a gap in the reads since the stop/);
+  assert.ok(dev.reads().some((r) => r.address === 150));
+});
+
+test('restart (S5): a stop written, applied while the container was down, a new charge: never written on it', async (t) => {
+  const clock = testClock({ start: NOW });
+  const dev = fakeEvlink({ timers: clock.timers });
+  const store = memoryStore();
+  const first = await setup({ config: EN, store, clock, dev });
+  dev.applyDelay = 5 * SECOND;
+  const ack = first.fire(R.STOP, 1);
+  await first.advance(4 * SECOND, 50);
+  refused(await ack, /without confirmation/);
+  assert.equal(store.data.stops[0].written, true);
+  first.app.shutdown();
+  await first.advance(3 * SECOND, 50);
+  assert.equal(dev.ocpp, 6, 'applied while down');
+  dev.ocpp = 3; // a new charge (badge)
+  await first.advance(8 * SECOND, 50);
+  const second = await setup({ config: EN, store, clock, dev, boot: true, create: false });
+  t.after(() => second.app.shutdown());
+  await second.advance(2 * MINUTE, 200);
+  assert.deepEqual(writes(dev), [[4001, 3]], 'only the first write');
+  assert.equal(dev.ocpp, 3, 'the new charge goes on');
+  assert.match(status(second.gladys), /Click "Stop charging" again if needed/);
+});
+
+test('outage (S5b): a stop written, the charger silent, a new charge before it answers: never written again', async (t) => {
+  const { gladys, app, dev, press, advance } = await setup({ config: EN });
+  t.after(() => app.shutdown());
+  dev.ignoreWrites = true;
+  refused(await press(R.STOP, 1), /without confirmation/);
+  dev.down = true;
+  await advance(20 * SECOND, 100);
+  dev.ocpp = 6; // applied during the silence
+  await advance(20 * SECOND, 100);
+  dev.ocpp = 3; // then a new charge
+  await advance(20 * SECOND, 100);
+  dev.down = false;
+  await advance(2 * MINUTE, 200);
+  assert.deepEqual(writes(dev), [[4001, 3]]);
+  assert.equal(app.stopGuards.size, 0);
+  assert.match(status(gladys), /gap in the reads since the stop/);
+  dev.ocpp = 1;
+  await advance(31 * SECOND, 200);
+  assert.doesNotMatch(status(gladys), /gap in the reads/, 'no charge any more: the note goes');
+});
+
+test('one check lost (a gap under 12 s): the same charge, written again; two lost: let go', async (t) => {
+  {
+    const { app, dev, press, advance } = await setup({ config: EN });
+    t.after(() => app.shutdown());
+    dev.ignoreWrites = true;
+    refused(await press(R.STOP, 1, 4 * SECOND), /without confirmation/);
+    dev.closeOnRequest = 1; // the next check: connection closed on its read
+    await advance(2 * MINUTE, 100);
+    assert.equal(writes(dev).length, 4, 'the first write and 3 more');
+  }
+  {
+    const { gladys, app, dev, press, advance } = await setup({ config: EN });
+    t.after(() => app.shutdown());
+    dev.ignoreWrites = true;
+    refused(await press(R.STOP, 1, 4 * SECOND), /without confirmation/);
+    dev.closeOnRequest = 2; // two checks in a row: a gap over 12 s
+    await advance(2 * MINUTE, 100);
+    assert.equal(writes(dev).length, 1);
+    assert.match(status(gladys), /gap in the reads since the stop/);
+  }
+});
+
+test('an unknown state after a stop (Init, 150 refused): never "applied", never a rewrite', async (t) => {
+  for (const unknown of ['init', 'refused']) {
+    const { gladys, app, dev, press, advance } = await setup({ config: EN });
+    t.after(() => app.shutdown());
+    dev.ignoreWrites = true;
+    refused(await press(R.STOP, 1), /without confirmation/);
+    if (unknown === 'init') dev.ocpp = 0;
+    else dev.readExceptions.set(150, 4);
+    await advance(40 * SECOND, 100);
+    assert.equal(app.stopGuards.size, 1, `${unknown}: still held, not taken as applied`);
+    assert.equal(writes(dev).length, 1, `${unknown}: never written again on a doubt`);
+    dev.ocpp = 3;
+    dev.readExceptions.clear();
+    await advance(MINUTE, 100);
+    assert.equal(writes(dev).length, 1, `${unknown}: a charge after the doubt may be a new one`);
+    assert.equal(app.stopGuards.size, 0);
+    assert.match(status(gladys), /gap in the reads/);
+  }
+});
+
+test('the stop: a read back refused after the write answered is never "refused"; exception 4 on the write is "sent"', async (t) => {
+  {
+    const { app, dev, press } = await setup({ config: EN });
+    t.after(() => app.shutdown());
+    dev.ignoreWrites = true;
+    dev.readExceptions.set(150, 2);
+    const ack = await press(R.STOP, 1);
+    refused(
+      ack,
+      /Stop sent, without confirmation \(the write was answered, the state could not be read back/,
+    );
+    assert.doesNotMatch(ack.error, /refused the stop/);
+  }
+  {
+    const { app, dev, press } = await setup({ config: EN });
+    t.after(() => app.shutdown());
+    dev.writeExceptions.set(4001, 4);
+    const ack = await press(R.STOP, 1);
+    refused(ack, /Stop sent, without confirmation/);
+    dev.writeExceptions.set(4001, 3);
+    dev.ocpp = 3;
+    refused(await press(R.STOP, 1), /The charger refused the stop/);
+  }
+});
+
+test('a /data save stuck during a stop: the write leaves within 300 ms', async (t) => {
+  const { app, dev, fire, advance, store } = await setup({ config: EN });
+  t.after(() => app.shutdown());
+  store.hang = new Promise(() => {});
+  const ack = fire(R.STOP, 1);
+  await advance(300, 10);
+  assert.deepEqual(writes(dev), [[4001, 3]]);
+  ok(await ack);
 });
 
 test('stop never held back: a read stuck on the line, a backoff, a failed /data save', async (t) => {
@@ -331,6 +457,48 @@ test('unavailable during a charge, available, reboot', async (t) => {
   assert.deepEqual(writes(dev).at(-1), [4001, 9]);
   await advance(MINUTE, 200);
   assert.equal(app.unit.online, true, 'read again after its restart');
+});
+
+test('"Set available": confirmed only by a known state, neither Unavailable nor Faulted', async (t) => {
+  const { app, dev, press } = await setup({ config: ALLOW_EN });
+  t.after(() => app.shutdown());
+  const command = dev.command.bind(dev);
+  for (const [after, pattern] of [
+    [0, /Sent, without confirmation/],
+    [9, /Sent, without confirmation/],
+  ]) {
+    dev.ocpp = 8;
+    dev.command = (value) => {
+      if (value === 40) dev.ocpp = after;
+      else command(value);
+    };
+    refused(await press(R.AVAILABLE, 1), pattern);
+  }
+  dev.ocpp = 8;
+  dev.command = command;
+  ok(await press(R.AVAILABLE, 1));
+  assert.equal(dev.ocpp, 1);
+  assert.deepEqual(writes(dev), [
+    [4001, 40],
+    [4001, 40],
+    [4001, 40],
+  ]);
+});
+
+test('a command whose read back is refused: "sent, without confirmation", never "refused"', async (t) => {
+  const { app, dev, press } = await setup({ config: ALLOW_EN });
+  t.after(() => app.shutdown());
+  const command = dev.command.bind(dev);
+  dev.command = (value) => {
+    command(value);
+    dev.readExceptions.set(150, 2);
+  };
+  const ack = await press(R.SUSPEND, 1);
+  refused(
+    ack,
+    /Sent, without confirmation \(the write was answered, the state could not be read back/,
+  );
+  assert.doesNotMatch(ack.error, /Refused by the charger/);
 });
 
 test('commands refused while a stop is not seen applied; the option checked right before the write', async (t) => {
@@ -491,10 +659,95 @@ test('/data unreadable: never overwritten, no identity learned, the commands ref
   assert.match(status(gladys), /Next read of the charger in 30 s/, 'a whole interval first');
   await advance(31 * SECOND, 100);
   assert.equal(store.saves, 0);
-  assert.match(status(gladys), /\/data cannot be read/);
+  assert.match(status(gladys), /\/data\/schneider-evlink-state.json cannot be read yet/);
   refused(await press(R.SUSPEND, 1), /not known yet/);
   ok(await press(R.STOP, 1));
   assert.equal(store.saves, 0);
+});
+
+test('/data slow (3 s) at the start: read again, then the commands go and the stops are kept', async (t) => {
+  const store = memoryStore({
+    identity: { chargerId: CHARGER_ID, model: MODEL, reference: REFERENCE },
+  });
+  let release;
+  store.hangLoad = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { gladys, app, press, advance } = await setup({ config: ALLOW_EN, store, boot: true });
+  t.after(() => app.shutdown());
+  assert.match(status(gladys), /cannot be read yet/);
+  assert.equal(store.loads, 1);
+  await advance(30 * SECOND, 100);
+  assert.equal(store.loads, 1, 'one read at a time: a read still running is never doubled');
+  refused(await press(R.SUSPEND, 1, 100), /not known yet/);
+  store.hangLoad = undefined;
+  release();
+  await advance(SECOND, 50);
+  assert.doesNotMatch(status(gladys), /cannot be read yet/);
+  assert.ok(store.saves > 0, 'saved again');
+  ok(await press(R.SUSPEND, 1));
+  assert.deepEqual(store.data.identity, {
+    chargerId: CHARGER_ID,
+    model: MODEL,
+    reference: REFERENCE,
+  });
+});
+
+test('/data unreadable once (EIO), then readable: read again in 10 s, merged, saved', async (t) => {
+  const store = memoryStore(
+    {
+      identity: { chargerId: CHARGER_ID, model: MODEL, reference: REFERENCE },
+      lastAttemptAt: NOW - 10 * MINUTE,
+    },
+    { unreadable: true },
+  );
+  const { gladys, app, advance, press } = await setup({ config: ALLOW_EN, store });
+  t.after(() => app.shutdown());
+  assert.equal(store.loads, 1);
+  store.unreadable = false;
+  await advance(11 * SECOND, 100);
+  assert.equal(store.loads, 2);
+  assert.ok(store.saves > 0);
+  assert.equal(store.data.lastAttemptAt, NOW - 10 * MINUTE, 'kept from the file');
+  assert.doesNotMatch(status(gladys), /cannot be read yet/);
+  ok(await press(R.SUSPEND, 1));
+  await advance(30 * SECOND, 100);
+  assert.ok(store.data.lastAttemptAt > NOW, 'the read of this run is saved');
+});
+
+test('/data not valid: never overwritten, the way out in the status, read again', async (t) => {
+  const store = memoryStore({ lastAttemptAt: NOW }, { unreadable: 'corrupt' });
+  const { gladys, app, advance } = await setup({ config: EN, store });
+  t.after(() => app.shutdown());
+  await advance(31 * SECOND, 100);
+  assert.match(
+    status(gladys),
+    /not a valid state file: never overwritten\. Restore it, or delete it/,
+  );
+  assert.equal(store.saves, 0);
+  assert.ok(store.loads >= 3, 'read again every 10 s');
+});
+
+test('/data read late: its stop never replaces the one held for the same charger', async (t) => {
+  const store = memoryStore({
+    target: TARGET,
+    stops: [{ ...TARGET, since: NOW - 20 * SECOND, written: false, resends: 0 }],
+  });
+  let release;
+  store.hangLoad = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { app, dev, press, advance } = await setup({ config: EN, store, boot: true });
+  t.after(() => app.shutdown());
+  dev.ignoreWrites = true;
+  refused(await press(R.STOP, 1, 4 * SECOND), /without confirmation/);
+  assert.equal(writes(dev).length, 1);
+  store.hangLoad = undefined;
+  release();
+  await advance(2 * SECOND, 50);
+  assert.equal(writes(dev).length, 1, 'no blind write of the stop from /data');
+  assert.equal(store.data.stops.length, 1);
+  assert.equal(store.data.stops[0].written, true, 'the stop held is the one saved');
 });
 
 test('nothing old republished: a device created after an outage gets no stale values', async (t) => {
@@ -536,6 +789,50 @@ test('a read begun before the click never decides a stop', async (t) => {
   assert.equal(app.decideStop(guard, 6, guard.sinceMono - 1), 'ignore');
   assert.equal(app.decideStop(guard, 6, guard.sinceMono + 1), 'done');
   assert.equal(app.decideStop(guard, 3, guard.sinceMono + 1), 'resend', 'never written: written');
+  assert.equal(app.decideStop(guard, undefined, guard.sinceMono + 1), 'resend', 'never written');
+});
+
+test('a written stop is written again only along an unbroken chain of reads of a charge', (t) => {
+  const app = new EvlinkApp({ gladys: {}, logger: quiet, clock: () => 1_000_000 });
+  t.after(() => app.shutdown());
+  const at = 1_000_000 - 30 * SECOND;
+  const fresh = () =>
+    Object.assign(app.newStopGuard(TARGET), {
+      sinceMono: at - 10,
+      written: true,
+      sentAt: at,
+      seenMono: at,
+    });
+  let g = fresh();
+  assert.equal(app.decideStop(g, 3, at + 5 * SECOND, at + 6 * SECOND), 'wait');
+  assert.equal(app.decideStop(g, 3, at + 11 * SECOND, at + 12 * SECOND), 'wait');
+  assert.equal(app.decideStop(g, 3, at + 16 * SECOND, at + 17 * SECOND), 'resend');
+  g = fresh();
+  assert.equal(
+    app.decideStop(g, 3, at + 12 * SECOND, at + 12 * SECOND + 1),
+    'interrupted',
+    '> 12 s',
+  );
+  g = fresh();
+  assert.equal(app.decideStop(g, 3, at + 11 * SECOND, at + 12 * SECOND), 'wait', '12 s: kept');
+  g = fresh();
+  assert.equal(app.decideStop(g, 0, at + 5 * SECOND, at + 6 * SECOND), 'wait', 'Init: a doubt');
+  assert.equal(app.decideStop(g, undefined, at + 9 * SECOND, at + 10 * SECOND), 'wait');
+  assert.equal(app.decideStop(g, 3, at + 14 * SECOND, at + 15 * SECOND), 'interrupted');
+  assert.equal(app.decideStop(g, 1, at + 20 * SECOND, at + 21 * SECOND), 'done');
+  g = fresh();
+  assert.equal(app.decideStop(g, 3, at - 5, at + SECOND), 'wait', 'begun before the write');
+  assert.equal(g.seenMono, at, 'it carries nothing');
+  g = fresh();
+  g.sentAt = undefined;
+  g.seenMono = -Infinity;
+  assert.equal(app.decideStop(g, 3, at + 20 * SECOND), 'interrupted', 'written before a restart');
+  g = fresh();
+  g.resends = 3;
+  for (let i = 1; i <= 3; i += 1) {
+    app.decideStop(g, 3, at + i * 5 * SECOND, at + i * 5 * SECOND + 100);
+  }
+  assert.equal(app.decideStop(g, 3, at + 20 * SECOND, at + 20 * SECOND + 100), 'giveup');
 });
 
 test('the transport badge: local while read, unreachable when the charger is not', async (t) => {

@@ -115,6 +115,24 @@ test('decoding: float32 and int64 high word first, unknown when not finite or un
   assert.deepEqual(decodeBlock(blockOf('power'), [1]), {}, 'a wrong size decodes nothing');
 });
 
+test('words in the other order: a whole number of A, V or kW is unknown, never 0', () => {
+  const swap = ([a, b]) => [b, a];
+  for (const amps of [6, 10, 16, 32]) {
+    const block = blockOf('currents');
+    const words = [...swap(floatWords(amps)), ...floatWords(0), ...floatWords(amps)];
+    const values = decodeBlock(block, words);
+    assert.equal(values.currentL1, undefined, `${amps} A swapped`);
+    assert.equal(values.currentL2, 0, 'a real 0 stays 0 (the same in both orders)');
+    assert.equal(values.currentL3, amps);
+  }
+  assert.equal(decodeBlock(blockOf('power'), swap(floatWords(11))).powerKw, undefined);
+  assert.equal(
+    decodeBlock(blockOf('power'), floatWords(0.5)).powerKw,
+    0.5,
+    'a small power is a value',
+  );
+});
+
 test('the write: register 4001 only, the six command numbers, never anything else', () => {
   assert.deepEqual([...writeRequest(4001, CMD.STOP)], [6, 0x0f, 0xa1, 0, 3]);
   for (const value of [3, 7, 8, 9, 40, 41]) {

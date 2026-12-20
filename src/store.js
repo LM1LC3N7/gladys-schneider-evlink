@@ -11,8 +11,9 @@
 //     reference later is another charger);
 //   - `stops`: the stops not seen applied yet, one per charger (at most 8):
 //     its target, since when (the click), whether it was written, how many
-//     times it was written again. A restart writes them again at once,
-//     before the configuration is even read, while they are younger than
+//     times it was written again. A restart writes one that never left at
+//     once, before the configuration is even read, and only checks one
+//     already written (never written again), while they are younger than
 //     10 minutes; a date in the future is not a date (dropped);
 //   - `counters`: the guard of the energy index (src/guard.js).
 // No secret (the charger has none here), no personal data. The file is
@@ -34,8 +35,11 @@ export const STATE_FILE = '/data/schneider-evlink-state.json';
 const MAX_BYTES = 16 * 1024;
 
 /** Reads a plain file of at most MAX_BYTES; `undefined` when it is not one. */
-async function readPlain(path) {
-  const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+async function readPlain(path, openFile) {
+  const handle = await openFile(
+    path,
+    constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW,
+  );
   try {
     const info = await handle.stat();
     if (!info.isFile() || info.size > MAX_BYTES) return undefined;
@@ -48,24 +52,29 @@ async function readPlain(path) {
   }
 }
 
-export function fileStore(path = STATE_FILE) {
+/** `openFile`: node's `open`, replaced by the tests to inject a disk error (EIO, EACCES). */
+export function fileStore(path = STATE_FILE, { openFile = open } = {}) {
   // One write at a time: two saves never share the temporary file.
   let chain = Promise.resolve();
   let waiting;
   return {
-    /** `{ data }`, `{ data: null }` (no file) or `{ unreadable: true }`. */
+    /**
+     * `{ data }`, `{ data: null }` (no file), `{ unreadable: true }` (a disk
+     * error: it may pass) or `{ unreadable: true, corrupt: true }` (not a
+     * plain file, too big, not JSON: it needs the user).
+     */
     async load() {
       let text;
       try {
-        text = await readPlain(path);
+        text = await readPlain(path, openFile);
       } catch (err) {
         return err?.code === 'ENOENT' ? { data: null } : { unreadable: true };
       }
-      if (text === undefined) return { unreadable: true };
+      if (text === undefined) return { unreadable: true, corrupt: true };
       try {
         return { data: JSON.parse(text) };
       } catch {
-        return { unreadable: true };
+        return { unreadable: true, corrupt: true };
       }
     },
     /**
@@ -114,9 +123,11 @@ export function memoryStore(initial = null, { unreadable = false, failSave = fal
     hang: undefined,
     /** A promise that holds the load until resolved (a slow disk), or undefined. */
     hangLoad: undefined,
+    loads: 0,
     async load() {
+      this.loads += 1;
       if (this.hangLoad) await this.hangLoad;
-      if (this.unreadable) return { unreadable: true };
+      if (this.unreadable) return { unreadable: true, corrupt: this.unreadable === 'corrupt' };
       return { data: this.data === null ? null : JSON.parse(JSON.stringify(this.data)) };
     },
     async save(data) {

@@ -44,15 +44,20 @@
 // The stop (command 3) protects: never held back by the option, a command or
 // a read in progress, a failed read, a backoff, a charger never read, an
 // identity unknown or another one, nor a configuration not read yet (after a
-// restart, a stop kept in /data is written again before it); every command
-// that arrived before it and has not left is dropped; a refused connection is
-// tried again every 250 ms for 3 s. A stop not seen applied (a state with no
-// transaction) is kept in /data and checked every 5 s: written again, at
-// most 3 times, when the charger still shows a transaction (or an unknown
-// state) 15 s after the last write; let go when a read begun after the click
-// shows no transaction, after the third write left unanswered by the
-// charger, or after 10 minutes without ever reaching it (a stop belongs to
-// the charge running when it was clicked, never to a later one).
+// restart, a stop kept in /data that never left is written before it); every
+// command that arrived before it and has not left is dropped; a refused
+// connection is tried again every 250 ms for 3 s. A stop not seen applied (a
+// state with no transaction) is kept in /data and checked every 5 s. Written
+// again, at most 3 times, only for the charge it was written to: 15 s after
+// the last write, when every read of the state since that write showed a
+// transaction, never more than 12 s apart (decideStop). A gap (the charger
+// unreachable, a restart, an unknown state) could hide the end of that charge
+// and the start of another: the stop is let go, never written again, and the
+// status says so. Also let go when a read begun after the click shows no
+// transaction, after the third write left unapplied, or after 10 minutes
+// without reaching the charger. A stop that never left is written when the
+// charger answers again within those 10 minutes, to the charge it shows then
+// (no session id is readable on every firmware: documented).
 //
 // In-memory times (deadlines, the time of the last read) are on a monotonic
 // clock (`clock`); the guard of the energy index on the session clock (the
@@ -178,7 +183,8 @@ const COMMANDS = {
   [R.AVAILABLE]: {
     when: (s) => s === 8,
     done: (s) => s !== 8,
-    shows: (s) => s !== 8,
+    // A known state that is neither Unavailable nor Faulted (Init or unread proves nothing).
+    shows: (s) => s !== undefined && s !== 8 && s !== 9,
     otherwise: 'unknownValue',
   },
   [R.UNAVAILABLE]: {
@@ -220,7 +226,12 @@ export class EvlinkApp {
     this.memory = normalizeMemory(null, now());
     /** /data could not be read: never overwritten (a guess would lose what it holds). */
     this.memoryUnreadable = false;
+    /** /data was read (its content is in `memory`); it was not a valid file (status). */
+    this.memoryKnown = false;
+    this.memoryCorrupt = false;
     this.memoryLoaded = undefined;
+    this.memoryRead = undefined;
+    this.memoryTimer = undefined;
     this.unit = freshUnit();
     this.generation = 0;
     this.started = false;
@@ -311,51 +322,112 @@ export class EvlinkApp {
 
   // --- /data ----------------------------------------------------------------
 
-  /** Loads /data once (the stop kept there belongs to the whole run); never waits longer than 2 s. */
+  /**
+   * Loads /data; the first read is waited for 2 s at most. Unreadable or too
+   * slow: never overwritten, nothing learned (identity) and read again every
+   * 10 s, one read at a time (a read still running is never doubled), until
+   * it is read: then what it holds is taken (adoptMemory).
+   */
   loadMemory() {
     if (!this.memoryLoaded) {
       this.memoryLoaded = (async () => {
-        const loading = Promise.resolve().then(() => this.store.load());
-        let result;
-        try {
-          result = await bounded(loading, TIMINGS.storeWait, this.timers, () => ({
-            unreadable: true,
-            slow: true,
-          }));
-        } catch {
-          result = { unreadable: true };
-        }
-        if (result?.unreadable) {
+        const settled = await bounded(this.readMemory(), TIMINGS.storeWait, this.timers, 'slow');
+        if (settled === 'slow' && !this.memoryKnown) {
           this.memoryUnreadable = true;
           this.logger.warn(
-            `EVlink: /data/schneider-evlink-state.json ${result.slow ? 'too slow to read' : 'cannot be read'}: it is never overwritten`,
+            'EVlink: /data/schneider-evlink-state.json too slow to read: never overwritten, read again',
           );
-          this.memory = normalizeMemory(null, this.now());
-          if (result.slow) {
-            // Read later all the same: its stops are written then (never lost to a slow
-            // disk); nothing else of it is taken, and the file is still never overwritten.
-            loading
-              .then((late) => {
-                if (late?.unreadable || this.closed) return;
-                const kept = normalizeMemory(late?.data ?? null, this.now());
-                if (kept.stops.length > 0) {
-                  this.logger.warn('EVlink: /data read late: its stops are written now');
-                }
-                this.resumeKeptStops(kept.stops);
-              })
-              .catch(() => {});
-          }
-          return;
+          // The timer never starts a second read while this one runs (readMemory).
+          this.armMemoryRetry();
         }
-        this.memory = normalizeMemory(result?.data ?? null, this.now());
       })();
     }
     return this.memoryLoaded;
   }
 
+  /** One read of /data at a time; its outcome taken when it ends, however late. */
+  readMemory() {
+    if (!this.memoryRead) {
+      this.memoryRead = Promise.resolve()
+        .then(() => this.store.load())
+        .catch(() => ({ unreadable: true }))
+        .then((result) => this.adoptMemory(result))
+        .finally(() => {
+          this.memoryRead = undefined;
+        });
+    }
+    return this.memoryRead;
+  }
+
+  /** /data read again in 10 s (unless a read is running: its end decides). */
+  armMemoryRetry() {
+    if (this.closed || this.memoryTimer) return;
+    this.memoryTimer = this.timers.setTimeout(() => {
+      this.memoryTimer = undefined;
+      if (!this.closed && !this.memoryKnown) this.readMemory();
+    }, TIMINGS.storeRetry);
+  }
+
+  /**
+   * The outcome of a read of /data. Unreadable: kept unread (read again).
+   * Read: merged with what this run learned meanwhile, which wins (the
+   * charger of the last read, the time of the last read, the stops held,
+   * the guard of the meter once built); the rest (identity, the meter guard
+   * not built yet, the stops kept) is taken from the file; the stops it
+   * holds are resumed (never in place of one held for the same charger);
+   * then saved.
+   */
+  adoptMemory(result) {
+    if (this.closed || this.memoryKnown) return;
+    if (!result || result.unreadable) {
+      if (!this.memoryUnreadable || this.memoryCorrupt !== Boolean(result?.corrupt)) {
+        this.logger.warn(
+          `EVlink: /data/schneider-evlink-state.json ${result?.corrupt ? 'is not valid' : 'cannot be read'}: never overwritten, read again every 10 s`,
+        );
+      }
+      this.memoryUnreadable = true;
+      this.memoryCorrupt = Boolean(result?.corrupt);
+      this.lastStatus = undefined;
+      this.armMemoryRetry();
+      return;
+    }
+    const late = this.memoryUnreadable;
+    const kept = normalizeMemory(result.data ?? null, this.now());
+    const ram = this.memory;
+    const attempts = [ram.lastAttemptAt, kept.lastAttemptAt].filter((v) => v !== null);
+    this.memory = {
+      target: ram.target ?? kept.target,
+      lastAttemptAt: attempts.length > 0 ? Math.max(...attempts) : null,
+      identity: ram.identity ?? kept.identity,
+      stops: kept.stops,
+      counters: this.counterId ? ram.counters : kept.counters,
+    };
+    this.memoryKnown = true;
+    this.memoryUnreadable = false;
+    this.memoryCorrupt = false;
+    if (this.memoryTimer) {
+      this.timers.clearTimeout(this.memoryTimer);
+      this.memoryTimer = undefined;
+    }
+    if (late) {
+      this.logger.warn('EVlink: /data read at last: its stops resumed, saved again');
+      this.published = undefined;
+      this.lastStatus = undefined;
+      // The meter guard built meanwhile is kept, and saved at the next read.
+      this.savedCounters = undefined;
+    }
+    this.resumeKeptStops(kept.stops);
+    // A stop clicked before /data was read is saved now (no save went before).
+    const stops = this.stopsToKeep();
+    const changed = JSON.stringify(stops) !== JSON.stringify(kept.stops);
+    this.memory.stops = stops;
+    if (late || changed) this.saveLater();
+    if (late) this.updateStatus().catch(() => {});
+  }
+
   /** Writes /data; false when it failed or took longer than 2 s (it may still land later). */
   async saveMemory() {
-    if (this.memoryUnreadable) {
+    if (this.memoryUnreadable || !this.memoryKnown) {
       return false;
     }
     try {
@@ -380,14 +452,19 @@ export class EvlinkApp {
     this.saveMemory().catch(() => {});
   }
 
-  /** The stops not seen applied, in /data (or none). */
-  persistStop() {
-    const stops = [...this.stopGuards.values()].map((g) => ({
+  /** The stops not seen applied, as /data keeps them. */
+  stopsToKeep() {
+    return [...this.stopGuards.values()].map((g) => ({
       ...g.target,
       since: g.since,
       written: g.written,
       resends: g.resends,
     }));
+  }
+
+  /** The stops not seen applied, in /data (or none). */
+  persistStop() {
+    const stops = this.stopsToKeep();
     if (JSON.stringify(stops) === JSON.stringify(this.memory.stops ?? [])) {
       return Promise.resolve(true);
     }
@@ -396,11 +473,15 @@ export class EvlinkApp {
   }
 
   /**
-   * Stops read from /data (younger than 10 minutes, src/store.js): each one
-   * is written again at once to the charger it was sent to, without a read
-   * first, then checked every 5 s like any stop; one already written as many
-   * times as allowed is only checked. A stop already held for that charger is
-   * kept as it is.
+   * Stops read from /data (younger than 10 minutes, src/store.js). One that
+   * never left is written at once to the charger it was meant for, without a
+   * read first (it may then reach a charge started since the click: the
+   * charger gives no session identity readable on every firmware), then
+   * checked every 5 s like any stop. One already written is only checked:
+   * never written again (the restart is a gap in the reads, so the charge
+   * read now may be a later one); a read showing no transaction lets it go,
+   * a transaction lets it go with a note. A stop already held for that
+   * charger is kept as it is.
    */
   resumeKeptStops(stops) {
     for (const kept of stops ?? []) {
@@ -413,25 +494,24 @@ export class EvlinkApp {
       guard.written = kept.written;
       guard.resends = kept.resends;
       this.stopGuards.set(targetKey(target), guard);
-      if (kept.written && kept.resends >= LIMITS.stopResends) {
-        this.logger.warn('EVlink: a stop kept in /data is checked again');
+      if (kept.written) {
+        this.logger.warn('EVlink: a stop kept in /data is checked (never written again)');
         this.armStopCheck(guard, 0);
         continue;
       }
-      this.logger.warn('EVlink: a stop kept in /data is written again');
+      this.logger.warn('EVlink: a stop kept in /data never left: written now');
       this.queueStop({ target, received: this.mono(), fromBoot: true });
     }
   }
 
   /**
-   * At the start of the container, before the configuration is read: the
-   * stops kept in /data (not seen applied before the restart) are written
-   * again. A /data too slow to read (2 s) still gives its stops when it
-   * answers later (loadMemory).
+   * At the start of the container, before the configuration is read: /data
+   * is read and the stops it keeps (not seen applied before the restart)
+   * resumed (resumeKeptStops). A /data too slow or unreadable gives its
+   * stops when it is read at last (loadMemory).
    */
   async boot() {
     await this.loadMemory();
-    this.resumeKeptStops(this.memory.stops);
   }
 
   // --- Lifecycle -------------------------------------------------------------
@@ -519,6 +599,10 @@ export class EvlinkApp {
     for (const guard of this.stopGuards.values()) {
       if (guard.timer) this.timers.clearTimeout(guard.timer);
       guard.timer = undefined;
+    }
+    if (this.memoryTimer) {
+      this.timers.clearTimeout(this.memoryTimer);
+      this.memoryTimer = undefined;
     }
     this.closed = true;
   }
@@ -906,6 +990,8 @@ export class EvlinkApp {
   async readAll(session) {
     const raw = {};
     const failed = [];
+    /** When the charge point state was read (the stop decides on it). */
+    let ocppSpan;
     this.polls += 1;
     let dead = false;
     for (const block of BLOCKS) {
@@ -922,6 +1008,7 @@ export class EvlinkApp {
         continue;
       }
       let values;
+      const from = this.mono();
       try {
         values = await this.readBlock(session, block, { timeoutMs: TIMINGS.requestTimeout });
       } catch (err) {
@@ -946,8 +1033,9 @@ export class EvlinkApp {
       this.answered.add(block.key);
       this.optional.delete(block.key);
       Object.assign(raw, values);
+      if (block.key === 'ocpp') ocppSpan = { from, to: this.mono() };
     }
-    return { values: interpret(raw), failed };
+    return { values: interpret(raw), failed, ocppSpan };
   }
 
   /**
@@ -980,7 +1068,7 @@ export class EvlinkApp {
   }
 
   /** A read: the values of this read only (a value not read is unknown). */
-  async applyRead({ values, failed }, startedAt) {
+  async applyRead({ values, failed, ocppSpan }, startedAt) {
     const u = this.unit;
     u.online = true;
     u.failures = 0;
@@ -995,7 +1083,7 @@ export class EvlinkApp {
       this.saveLater();
     }
     // The stop sees the raw state, whatever the identity (it was sent to this address).
-    this.observe(values, startedAt);
+    this.observe(values, ocppSpan ?? { from: startedAt, to: this.mono() });
     if (sessionOf(values.ocpp) === false) {
       // No transaction now: what the last stop could not do is no news any more.
       this.stopNote = undefined;
@@ -1058,8 +1146,16 @@ export class EvlinkApp {
           : T.stopWaiting(age(Math.max(0, this.now() - held.since))),
       );
     } else if (this.stopNote) {
-      const note = { expired: T.stopExpired, unseen: T.stopUnseen, givenUp: T.stopGivenUp };
+      const note = {
+        expired: T.stopExpired,
+        unseen: T.stopUnseen,
+        givenUp: T.stopGivenUp,
+        interrupted: T.stopInterrupted,
+      };
       out = join(out, note[this.stopNote.kind]);
+    }
+    if (this.memoryUnreadable) {
+      out = join(out, this.memoryCorrupt ? T.dataCorrupt : T.dataRetry);
     }
     for (const [, guard] of this.counterGuards) {
       if (guard.held) out = join(out, T.indexHeld(guard.held));
@@ -1720,16 +1816,26 @@ export class EvlinkApp {
 
   /**
    * Reads the charge point state in `session` every 500 ms until `shows`
-   * holds or `until` (monotonic) passes: the state that confirms, else the
-   * last one read (or undefined). Only reads begun after the write count.
+   * holds or `until` (monotonic) passes: `{ state }`, the state that
+   * confirms, else the last one read (or undefined). Only reads begun after
+   * the write count. A read that fails ends it: `{ state, error }` (the
+   * write itself was answered: a failed read back is never a refusal of it).
+   * `onRead(state, from, to)` sees every read.
    */
-  async confirmLoop(session, shows, until) {
+  async confirmLoop(session, shows, until, onRead) {
     let last;
     for (;;) {
-      last = (await this.readValues(session, STATE_BLOCKS, { timeoutMs: TIMINGS.requestTimeout }))
-        .ocpp;
+      const from = this.mono();
+      try {
+        last = (await this.readValues(session, STATE_BLOCKS, { timeoutMs: TIMINGS.requestTimeout }))
+          .ocpp;
+      } catch (err) {
+        if (err.kind === ERROR_KINDS.ABORTED) throw err;
+        return { state: last, error: err };
+      }
+      onRead?.(last, from, this.mono());
       if (shows(last) || this.mono() + TIMINGS.confirmEvery >= until) {
-        return last;
+        return { state: last };
       }
       await new Promise((resolve) => this.timers.setTimeout(resolve, TIMINGS.confirmEvery));
     }
@@ -1815,14 +1921,24 @@ export class EvlinkApp {
       throw refusal;
     }
     // Confirmed only by a read that shows the state asked.
-    const back = await this.confirmLoop(session, rule.shows, job.received + TIMINGS.confirmUntil);
+    const { state: back, error: readError } = await this.confirmLoop(
+      session,
+      rule.shows,
+      job.received + TIMINGS.confirmUntil,
+    );
     if (back !== undefined) this.noteValues(interpret({ ocpp: back }), job.target);
     if (!rule.shows(back)) {
-      const reason =
-        command === CMD.UNAVAILABLE && sessionOf(back) === true
-          ? ERRORS.atSessionEnd
-          : ERRORS.notShownYet;
-      throw this.refusal(ERRORS.sentUnconfirmed(word(reason, this.config.language)));
+      let reason;
+      if (readError) {
+        reason = ERRORS.readBackFailed(errorReason(readError));
+      } else if (command === CMD.UNAVAILABLE && sessionOf(back) === true) {
+        reason = ERRORS.atSessionEnd;
+      } else {
+        reason = ERRORS.notShownYet;
+      }
+      const refusal = this.refusal(ERRORS.sentUnconfirmed(word(reason, this.config.language)));
+      if (readError && readError.kind !== ERROR_KINDS.REFUSED) refusal.sessionDead = true;
+      throw refusal;
     }
     this.logger.info(`EVlink: ${plan.role} confirmed by the charger`);
   }
@@ -1931,30 +2047,52 @@ export class EvlinkApp {
       sinceMono: this.mono(),
       written: false,
       sentAt: undefined,
+      /**
+       * The start of the last read that showed the charge the stop was
+       * written to (or the last write): the chain of reads, never broken
+       * by more than TIMINGS.stopContinuity, that alone allows a rewrite.
+       */
+      seenMono: -Infinity,
       resends: 0,
       timer: undefined,
     };
   }
 
   /**
-   * What a state read says of the stop: 'ignore' (a read begun before the
-   * click), 'done' (no transaction: nothing left to stop), 'wait' (the
-   * charger had no time yet), 'resend' (still a transaction, or an unknown
-   * state, 15 s after the last write; or never written), 'giveup' (the
-   * third write again left unapplied), 'expire' (never written in 10
-   * minutes).
+   * What a read of the state says of a stop (`from`, `to`: when that read of
+   * register 150 began and ended, monotonic):
+   *   - 'ignore': begun before the click;
+   *   - 'done': no transaction (nothing left to stop);
+   *   - never written: 'resend' (its first write), or 'expire' after 10 minutes;
+   *   - written: 'wait' while the charger had no time to apply it (15 s),
+   *     for a read begun before the last write, and for an unknown state (a
+   *     doubt never rewrites a stop); 'interrupted' when the reads since the
+   *     write left a gap longer than TIMINGS.stopContinuity (a restart, the
+   *     charger unreachable, a state unknown for long): the charge may be a
+   *     later one, never written again; 'resend' 15 s after the last write
+   *     when every read since showed a transaction without a gap; 'giveup'
+   *     once written 4 times.
+   * A transaction read without a gap carries the chain on (guard.seenMono).
    */
-  decideStop(guard, ocpp, readStartedAt) {
-    if (readStartedAt <= guard.sinceMono) {
+  decideStop(guard, ocpp, from, to = this.mono()) {
+    if (from <= guard.sinceMono) {
       return 'ignore';
     }
-    if (sessionOf(ocpp) === false) {
+    const session = sessionOf(ocpp);
+    if (session === false) {
       return 'done';
     }
     if (!guard.written) {
       return this.mono() - guard.sinceMono > TIMINGS.stopLifetime ? 'expire' : 'resend';
     }
-    if (guard.sentAt !== undefined && readStartedAt < guard.sentAt + TIMINGS.applyDelay) {
+    if (session === undefined || from < guard.sentAt) {
+      return 'wait';
+    }
+    if (guard.sentAt === undefined || !(to - guard.seenMono <= TIMINGS.stopContinuity)) {
+      return 'interrupted';
+    }
+    guard.seenMono = Math.max(guard.seenMono, from);
+    if (from < guard.sentAt + TIMINGS.applyDelay) {
       return 'wait';
     }
     return guard.resends >= LIMITS.stopResends ? 'giveup' : 'resend';
@@ -1983,6 +2121,7 @@ export class EvlinkApp {
       guard.sinceMono = Math.min(this.mono(), job.received);
       guard.written = false;
       guard.sentAt = undefined;
+      guard.seenMono = -Infinity;
       guard.resends = 0;
     }
     if (!job.fromBoot) {
@@ -1997,6 +2136,7 @@ export class EvlinkApp {
       false,
     );
     let back;
+    let readError;
     const attempt = async (session) => {
       const request = writeRequest(REG.COMMAND, CMD.STOP);
       const echo = await session.request(request, {
@@ -2006,10 +2146,12 @@ export class EvlinkApp {
           const at = this.mono();
           this.lastSentAt = at;
           if (this.alive(guard)) {
-            // A stop kept in /data and written before the restart: this is a resend.
+            // Written meanwhile by a check (never expected: a check gives way to a click): a resend.
             if (guard.written) guard.resends += 1;
             guard.written = true;
             guard.sentAt = at;
+            // The chain starts at the write: the charge running now is the one it stops.
+            guard.seenMono = at;
           }
         },
       });
@@ -2017,11 +2159,15 @@ export class EvlinkApp {
         session.fail(new ModbusError(ERROR_KINDS.PROTOCOL, 'not the echo of the write'));
         throw new ModbusError(ERROR_KINDS.PROTOCOL, 'not the echo of the write', { sent: true });
       }
-      back = await this.confirmLoop(
+      ({ state: back, error: readError } = await this.confirmLoop(
         session,
         (s) => sessionOf(s) === false,
         job.received + TIMINGS.confirmUntil,
-      );
+        // Every read back carries the chain on (a transaction read right after the write).
+        (s, from, to) => {
+          if (this.alive(guard)) this.decideStop(guard, s, from, to);
+        },
+      ));
     };
     const AGAIN = [ERROR_KINDS.CLOSED, ERROR_KINDS.TIMEOUT, ERROR_KINDS.PROTOCOL];
     let failure;
@@ -2076,9 +2222,11 @@ export class EvlinkApp {
         result = { error: this.refusal(ERRORS.stopUnconfirmed(reason)) };
       }
     } else {
-      result = {
-        error: this.refusal(ERRORS.stopUnconfirmed(word(ERRORS.notShownYet, this.config.language))),
-      };
+      // Written and answered: a read back that failed is never a refusal of the stop.
+      const why = readError
+        ? word(ERRORS.readBackFailed(errorReason(readError)), this.config.language)
+        : word(ERRORS.notShownYet, this.config.language);
+      result = { error: this.refusal(ERRORS.stopUnconfirmed(why)) };
     }
     job.resolve(result);
   }
@@ -2125,7 +2273,7 @@ export class EvlinkApp {
             value = await this.readValues(session, STATE_BLOCKS);
           } catch (err) {
             if (err.kind === ERROR_KINDS.ABORTED) throw err;
-            // A state that cannot be read: written over, in doubt (the write is the stop).
+            // A state that cannot be read: unknown (a stop never written goes, a written one waits).
             value = undefined;
             if (err.kind !== ERROR_KINDS.REFUSED) throw err;
           }
@@ -2145,6 +2293,7 @@ export class EvlinkApp {
               if (guard.written) guard.resends += 1;
               guard.written = true;
               guard.sentAt = this.mono();
+              guard.seenMono = guard.sentAt;
               this.lastSentAt = guard.sentAt;
             },
           });
@@ -2177,8 +2326,9 @@ export class EvlinkApp {
       this.noteValues(interpret({ ocpp: outcome.back }), guard.target);
     if (outcome.decision === 'done' || (outcome.written && sessionOf(outcome.back) === false)) {
       this.dropStopGuard(guard, 'applied');
-    } else if (outcome.decision === 'giveup' || outcome.decision === 'expire') {
-      this.giveUpStop(guard, outcome.decision === 'expire' ? 'expired' : 'givenUp');
+    } else if (['giveup', 'expire', 'interrupted'].includes(outcome.decision)) {
+      const kinds = { giveup: 'givenUp', expire: 'expired', interrupted: 'interrupted' };
+      this.giveUpStop(guard, kinds[outcome.decision]);
     } else {
       // Armed first: a stuck /data never holds the next check (a turn given up: 1 s).
       this.armStopCheck(guard, outcome.yielded ? TIMINGS.checkYield : undefined);
@@ -2194,6 +2344,7 @@ export class EvlinkApp {
       expired: 'the stop could not reach the charger for 10 minutes',
       unseen: 'the state could not be read for 10 minutes after the stop',
       givenUp: 'the charger keeps charging after the stop was written 4 times',
+      interrupted: 'a charge is read after a gap in the reads since the stop: never written again',
     };
     this.logger.warn(`EVlink: ${why[kind]}: given up`);
     this.stopNote = { kind, at: this.mono() };
@@ -2222,17 +2373,20 @@ export class EvlinkApp {
   }
 
   /**
-   * A poll read through the stop: it ends it ('done'); the writing is the job
-   * of the checks (a stop never written is checked at once).
+   * A poll read through the stop: it ends it ('done'), carries its chain on,
+   * or lets it go after a gap ('interrupted'); the writing is the job of the
+   * checks (a stop never written is checked at once).
    */
-  observe(values, readStartedAt) {
+  observe(values, span) {
     const stop = this.guardOf(this.target());
     if (!stop) {
       return;
     }
-    const decision = this.decideStop(stop, values.ocpp, readStartedAt);
+    const decision = this.decideStop(stop, values.ocpp, span.from, span.to);
     if (decision === 'done') {
       this.dropStopGuard(stop, 'applied');
+    } else if (decision === 'interrupted') {
+      this.giveUpStop(stop, 'interrupted');
     } else if (decision === 'resend' && !stop.written) {
       // The charger answers again and the stop never left: written now, by a check.
       this.armStopCheck(stop, 0);

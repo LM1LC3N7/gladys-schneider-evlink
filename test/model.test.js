@@ -80,6 +80,10 @@ test('errors: a bit raised, or a control pilot fault', () => {
   assert.equal(interpret({ errorGroups: 0, errorCodes: 0, evState: 10 })[R.ERROR], 1);
   assert.equal(interpret({ evState: 11 })[R.ERROR], 1);
   assert.equal(interpret({ evState: 8 })[R.ERROR], undefined, 'errors not read: unknown');
+  const reserved = interpret({ errorGroups: 0xffffffff, errorCodes: 0xffffffff });
+  assert.equal(reserved[R.ERROR], undefined, 'all ones: registers not served, unknown');
+  assert.equal(interpret({ errorGroups: 0xffffffff, errorCodes: 0 })[R.ERROR], undefined);
+  assert.equal(interpret({ errorGroups: 0xfffffffe, errorCodes: 0 })[R.ERROR], 1);
 });
 
 test('texts and versions: printable and short, else unknown', () => {

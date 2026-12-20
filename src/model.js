@@ -76,8 +76,9 @@ export function interpret(raw) {
   else if (EV_ABSENT.has(ev)) put(R.PLUGGED, 0);
   if (ev !== undefined && ev >= 0 && ev <= 11) put('evState', ev);
 
-  const groups = within(raw.errorGroups, 0, 0xffffffff);
-  const codes = within(raw.errorCodes, 0, 0xffffffff);
+  // All ones is a register not served (reserved registers read 0xFFFF): unknown, not an error.
+  const groups = within(raw.errorGroups, 0, 0xfffffffe);
+  const codes = within(raw.errorCodes, 0, 0xfffffffe);
   if (groups !== undefined && codes !== undefined) {
     put(R.ERROR, groups !== 0 || codes !== 0 || EV_FAULT.has(ev) ? 1 : 0);
     put('errorBits', `${groups.toString(16).toUpperCase()}/${codes.toString(16).toUpperCase()}`);

@@ -49,6 +49,16 @@ test('a chunk longer than a frame fails before it is copied', async () => {
   await assert.rejects(p, /longer than a frame/);
 });
 
+test('bytes after the frame fail the answer, never taken', async () => {
+  const { s, socket } = session();
+  const p = s.request(Buffer.from([3, 0, 150, 0, 1]));
+  const tid = socket.sent[0].readUInt16BE(0);
+  // A whole answer (3, 2 bytes, value 1) and one byte more in the same chunk.
+  socket.emit('data', Buffer.concat([header(tid, 5), Buffer.from([3, 2, 0, 1, 0x99])]));
+  await assert.rejects(p, /beyond the frame/);
+  assert.equal(socket.destroyed, true);
+});
+
 test('an answer with another transaction or unit id is not taken', async () => {
   for (const [delta, unit] of [
     [1, 1],

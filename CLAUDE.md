@@ -31,7 +31,7 @@ gi ci                                     # the whole CI locally (VM tooling)
 ## Architecture
 
 ```
-index.js                  SDK bootstrap; app.boot() writes the stop kept in /data first
+index.js                  SDK bootstrap; app.boot() reads /data first (a stop that never left is written)
 src/handlers.js           every SDK handler -> the app (shared with the tests)
 src/app.js                EvlinkApp: the line (one session), polling, backoff, identity, device,
                           states, badge, status, buttons, command queue, the stop, the index
@@ -68,10 +68,13 @@ scripts/mutants.mjs       mutation check of the guards (scripts/mutants.json), n
   anything.
 - **The stop**: never behind the option, a read, a command, a backoff, the
   identity or a configuration not read; it drops the commands that arrived
-  before it; written again at most 3 times, 15 s apart, only while a
-  transaction still shows; never sent after 10 minutes without reaching the
-  charger; no wait on /data longer than 200 ms on its path, the next check
-  armed before any save.
+  before it; written again at most 3 times, 15 s apart, only along an
+  unbroken chain of reads showing a transaction since the write (never more
+  than 12 s apart, `TIMINGS.stopContinuity`, `decideStop`): a gap, a restart
+  or an unknown state lets it go, never a rewrite; a stop already written is
+  never written again at a restart (only checked); never sent after 10
+  minutes without reaching the charger; no wait on /data longer than 200 ms
+  on its path, the next check armed before any save.
 - **Commands**: never a switch or a writable binary; refused unless
   `allow_commands` (checked on arrival and in `beforeSend`); model and
   reference read in the same session and equal to those kept; decided on the
@@ -83,7 +86,9 @@ scripts/mutants.mjs       mutation check of the guards (scripts/mutants.json), n
 - **Answers are hostile**: MBAP frames bounded and checked; implausible
   values unknown; never log the bytes received.
 - Monotonic clock for every in-memory time; the session clock for the guard;
-  the wall clock for /data only. Every wait on /data bounded (2 s).
+  the wall clock for /data only. Every wait on /data bounded (2 s); /data
+  unreadable or slow is read again every 10 s, one read at a time, and merged
+  when read (`adoptMemory`).
 - Units only from the core's `DEVICE_FEATURE_UNITS_BY_CATEGORY`.
 - Files are UTF-8 without BOM (`test/encoding.test.js`); tests never touch
   the network beyond 127.0.0.1, and remove their temporary directories.
