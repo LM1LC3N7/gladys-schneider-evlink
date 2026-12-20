@@ -157,3 +157,7 @@ to date at the end of every milestone.
 - [ ] Register 4002 after a command (success number or error code).
 - [ ] Whether the charger accepts several Modbus clients at once.
 - [ ] The firmware version at 1212-1214 on old and new firmware.
+
+## Next patch
+
+Next patch: N3 first (status of a stop not yet sent says it may stop a charge started meanwhile); N1 test of the no-write-before-read guard; N2 bounded client test.
